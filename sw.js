@@ -1,7 +1,7 @@
 /* Service worker: abre o app sem internet. Rede primeiro (pega atualizações), cache como reserva.
    Só intercepta arquivos do próprio app; nunca a brapi. */
-const CACHE = 'aporte-v1';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const CACHE = 'aporte-v3';
+const FILES = ['./', 'index.html', 'style.css', 'core.js', 'domain.js', 'ui.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {

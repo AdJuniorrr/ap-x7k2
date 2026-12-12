@@ -1,0 +1,165 @@
+'use strict';
+/* Regras de negócio: posições, preço médio, renda fixa, proventos, importação de notas. */
+
+const CLASSES = { acao: 'Ações', fii: 'FIIs', etf: 'ETFs', rf: 'Renda fixa' };
+const CLASS_COLOR = { acao: '#2f4fd8', fii: '#5aa85f', etf: '#e0a030', rf: '#8a6bd6' };
+
+function classOf(t, fallback) {
+  const q = qmap.get(t); if (q && q.c) return q.c;
+  if (fallback) return fallback;
+  return /11F?$/.test(t) ? 'fii' : 'acao';
+}
+
+/* ---------- posições (preço médio) ---------- */
+function qtyAt(t, iso) {
+  let q = 0;
+  for (const x of state.txs) if (x.t === t && x.d <= iso) q += x.s === 'V' ? -x.qty : x.qty;
+  return q;
+}
+
+function positions() {
+  const by = new Map();
+  const txs = [...state.txs].sort((a, b) => a.d.localeCompare(b.d) || (a.s === 'V' ? 1 : 0) - (b.s === 'V' ? 1 : 0));
+  for (const x of txs) {
+    let p = by.get(x.t);
+    if (!p) { p = { t: x.t, n: x.n, l: x.l, k: x.k, c0: x.c, qty: 0, cost: 0, lastP: x.p }; by.set(x.t, p); }
+    if (x.s === 'V') { const avg = p.qty > 0 ? p.cost / p.qty : 0; const q = Math.min(x.qty, p.qty); p.cost -= avg * q; p.qty -= q; }
+    else { p.qty += x.qty; p.cost += x.qty * x.p; }
+    p.lastP = x.p;
+  }
+  const out = [];
+  for (const p of by.values()) {
+    if (p.qty <= 0) continue;
+    const q = qmap.get(p.t), price = q ? q.p : p.lastP, value = p.qty * price;
+    out.push({ t: p.t, n: p.n && p.n !== p.t ? p.n : (q ? q.n : p.t), l: q ? q.l : p.l, k: q ? q.k : p.k,
+      c: classOf(p.t, p.c0), qty: p.qty, cost: p.cost, pm: p.cost / p.qty, price, value,
+      result: value - p.cost, pct: p.cost > 0 ? (value / p.cost - 1) * 100 : 0, stale: !q });
+  }
+  return out.sort((a, b) => b.value - a.value);
+}
+
+/* ---------- renda fixa (estimativa) ---------- */
+const irRate = days => days <= 180 ? .225 : days <= 360 ? .20 : days <= 720 ? .175 : .15;
+function weekdaysBetween(a, b) { // dias úteis (sem feriados) em (a, b]
+  let n = 0; const d = new Date(a + 'T12:00:00'), end = new Date(b + 'T12:00:00');
+  while (d < end) { d.setDate(d.getDate() + 1); const w = d.getDay(); if (w !== 0 && w !== 6) n++; }
+  return n;
+}
+function rfInfo(r) {
+  const today = isoToday();
+  const end = r.venc && r.venc < today ? r.venc : today;
+  const applied = r.amt; let gross = r.amt, note = '';
+  if (r.mode === 'manual') { gross = r.bal != null ? r.bal : r.amt; note = r.balAt ? 'saldo informado em ' + fmtDate(r.balAt) : 'saldo informado'; }
+  else if (r.mode === 'pre') { gross = r.amt * Math.pow(1 + r.rate / 100, weekdaysBetween(r.d, end) / 252); }
+  else if (r.mode === 'cdi') {
+    const rows = cache && cache.cdi ? cache.cdi.rows : null;
+    if (!rows || !rows.length || cache.cdi.from > r.d) note = 'toque em “Atualizar” para calcular o CDI';
+    else { let f = 1; for (const [d, pc] of rows) if (d > r.d && d <= end) f *= 1 + (pc / 100) * (r.rate / 100); gross = r.amt * f; }
+  }
+  const gain = gross - applied, days = Math.max(0, daysBetween(r.d, end));
+  const ir = (r.mode === 'manual' || r.exempt || gain <= 0) ? 0 : gain * irRate(days);
+  return { applied, gross, ir, net: gross - ir, gain: gross - ir - applied, pct: applied > 0 ? ((gross - ir) / applied - 1) * 100 : 0, days, note };
+}
+
+async function fetchCdi() { // CDI diário do Banco Central (série 12)
+  const uses = state.rf.filter(r => r.mode === 'cdi'); if (!uses.length) return 0;
+  const from = uses.reduce((m, r) => r.d < m ? r.d : m, isoToday());
+  const f = iso => iso.split('-').reverse().join('/');
+  const res = await fetch(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados?formato=json&dataInicial=${f(from)}&dataFinal=${f(isoToday())}`, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+  if (!res.ok) throw new Error('Banco Central indisponível (' + res.status + ').');
+  const rows = (await res.json()).map(x => [x.data.split('/').reverse().join('-'), parseFloat(x.valor)]).filter(x => isFinite(x[1]));
+  cache.cdi = { at: Date.now(), from, rows }; await saveCache();
+  return rows.length;
+}
+
+/* ---------- totais da carteira ---------- */
+function totals() {
+  const ps = positions(), rfs = state.rf.map(r => ({ r, i: rfInfo(r) }));
+  const byClass = { acao: 0, fii: 0, etf: 0, rf: 0 };
+  let invested = 0, value = 0;
+  for (const p of ps) { invested += p.cost; value += p.value; byClass[p.c] += p.value; }
+  for (const { i } of rfs) { invested += i.applied; value += i.net; byClass.rf += i.net; }
+  return { ps, rfs, byClass, invested, value, result: value - invested, pct: invested > 0 ? (value / invested - 1) * 100 : 0 };
+}
+
+/* aportado por mês (custo das compras − vendas) — últimos n meses */
+function investedByMonth(n) {
+  const now = new Date(), out = [];
+  for (let i = n - 1; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); out.push({ key: `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`, m: d.getMonth(), y: d.getFullYear(), v: 0 }); }
+  const idx = new Map(out.map(o => [o.key, o]));
+  const add = (iso, v) => { const o = idx.get(iso.slice(0, 7)); if (o) o.v += v; };
+  for (const x of state.txs) add(x.d, (x.s === 'V' ? -1 : 1) * x.qty * x.p);
+  for (const r of state.rf) add(r.d, r.amt);
+  return out;
+}
+
+/* ---------- proventos ---------- */
+function divsOfYear(y) {
+  const m = Array.from({ length: 12 }, () => 0);
+  for (const d of state.divs) if (d.d.startsWith(String(y))) m[Number(d.d.slice(5, 7)) - 1] += d.v;
+  return m;
+}
+const divsTotal = () => state.divs.reduce((s, d) => s + d.v, 0);
+const divYears = () => { const s = new Set(state.divs.map(d => Number(d.d.slice(0, 4)))); s.add(new Date().getFullYear()); return [...s].sort((a, b) => a - b); };
+
+/* ---------- evolução do patrimônio ---------- */
+function costAt(iso) { // custo investido (variável + renda fixa) até a data
+  const by = new Map(); let total = 0;
+  const txs = state.txs.filter(x => x.d <= iso).sort((a, b) => a.d.localeCompare(b.d) || (a.s === 'V' ? 1 : 0) - (b.s === 'V' ? 1 : 0));
+  for (const x of txs) {
+    const p = by.get(x.t) || { qty: 0, cost: 0 }; by.set(x.t, p);
+    if (x.s === 'V') { const avg = p.qty > 0 ? p.cost / p.qty : 0, q = Math.min(x.qty, p.qty); p.cost -= avg * q; p.qty -= q; }
+    else { p.qty += x.qty; p.cost += x.qty * x.p; }
+  }
+  for (const p of by.values()) total += p.cost;
+  for (const r of state.rf) if (r.d <= iso) total += r.amt;
+  return total;
+}
+function recordSnapshot() { // guarda o patrimônio real do mês corrente (o app só sabe o preço de hoje)
+  if (!state) return;
+  const v = Math.round(totals().value * 100) / 100; if (v <= 0) return;
+  if (!state.snaps) state.snaps = {};
+  const key = isoToday().slice(0, 7);
+  if (state.snaps[key] !== v) { state.snaps[key] = v; saveState(); }
+}
+function patrimonyByMonth(n) {
+  const now = new Date(), out = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1), key = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+    const last = new Date(d.getFullYear(), d.getMonth() + 1, 0), endIso = `${last.getFullYear()}-${pad2(last.getMonth() + 1)}-${pad2(last.getDate())}`;
+    let v, est = false;
+    if (i === 0) v = totals().value;
+    else if (state.snaps && state.snaps[key] != null) v = state.snaps[key];
+    else { v = costAt(endIso); est = true; }
+    out.push({ key, m: d.getMonth(), y: d.getFullYear(), v, est });
+  }
+  return out;
+}
+
+/* ---------- importar das Notas (texto colado) ---------- */
+const MES_IDX = { janeiro: 1, fevereiro: 2, marco: 3, março: 3, abril: 4, maio: 5, junho: 6, julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12 };
+function parseNotes(text) {
+  const lines = text.split(/\r?\n/).map(s => s.replace(/ /g, ' ').trim()).filter(Boolean);
+  const txs = [], divs = [], skipped = [];
+  let y = null, m = null, day = null, ticker = null;
+  for (const ln of lines) {
+    const mon = ln.match(/^([A-Za-zÀ-ú]+)\s*\/\s*(\d{2,4})\s*(?:-\s*R\$\s*([\d.,]+))?\s*$/);
+    if (mon && MES_IDX[mon[1].toLowerCase()]) {
+      const yy = Number(mon[2]) < 100 ? 2000 + Number(mon[2]) : Number(mon[2]), mm = MES_IDX[mon[1].toLowerCase()];
+      if (mon[3] !== undefined) { divs.push({ d: `${yy}-${pad2(mm)}-01`, t: '', v: parseBR(mon[3]), src: 'notas' }); }
+      else { y = yy; m = mm; day = null; ticker = null; }
+      continue;
+    }
+    const dia = ln.match(/^Dia\s+(\d{1,2})\b/i);
+    if (dia) { day = Number(dia[1]); ticker = null; continue; }
+    if (/^[A-Z]{4}\d{1,2}[A-Z]?$/.test(ln)) { ticker = ln; continue; }
+    const buy = ln.match(/^(\d+)\s*(?:cotas?|a[cç][oõ]es?|unidades?)\s*-\s*R\$\s*([\d.,]+)/i);
+    if (buy) {
+      if (!ticker || !y || !m || !day) { skipped.push(ln); continue; }
+      txs.push({ id: uid(), d: `${y}-${pad2(m)}-${pad2(day)}`, t: ticker, qty: Number(buy[1]), p: parseBR(buy[2]), s: 'C', src: 'notas' });
+      continue;
+    }
+    if (/R\$/.test(ln) && !/^(Total|Dia|Compra)/i.test(ln)) skipped.push(ln);
+  }
+  return { txs, divs, skipped };
+}
