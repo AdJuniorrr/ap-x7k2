@@ -154,3 +154,11 @@ textarea.ta{height:170px;padding:12px 14px;font-size:15px;line-height:1.35;resiz
 .acchead .chev{color:var(--mut);font-size:24px;line-height:1;transition:transform .2s}
 .chev.open{transform:rotate(90deg)}
 .acc .list{margin-bottom:6px}
+
+.seclabel{font-size:13px;font-weight:600;color:var(--mut,#6b7280);margin:14px 0 6px}
+.depi{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0}
+.depbox{margin-bottom:6px}
+.depi{border-bottom:1px solid var(--bg2)}
+.depm{display:flex;flex-direction:column;gap:2px;text-align:left}
+.depm b{font-size:16px}
+.depm span{font-size:13px;color:var(--mut,#6b7280)}

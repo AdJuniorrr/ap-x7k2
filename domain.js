@@ -47,29 +47,45 @@ function weekdaysBetween(a, b) { // dias úteis (sem feriados) em (a, b]
   while (d < end) { d.setDate(d.getDate() + 1); const w = d.getDay(); if (w !== 0 && w !== 6) n++; }
   return n;
 }
+/* uma caixinha/título pode ter vários aportes em datas diferentes (r.deps); itens antigos têm só r.d/r.amt */
+const rfDeps = r => (r.deps && r.deps.length ? r.deps : [{ id: 'x', d: r.d, amt: r.amt }]).slice().sort((x, y) => x.d.localeCompare(y.d));
 function rfInfo(r) {
   const today = isoToday();
   const end = r.venc && r.venc < today ? r.venc : today;
-  const applied = r.amt; let gross = r.amt, note = '';
-  if (r.mode === 'manual') { gross = r.bal != null ? r.bal : r.amt; note = r.balAt ? 'saldo informado em ' + fmtDate(r.balAt) : 'saldo informado'; }
-  else if (r.mode === 'pre') { gross = r.amt * Math.pow(1 + r.rate / 100, weekdaysBetween(r.d, end) / 252); }
-  else if (r.mode === 'cdi') {
+  const deps = rfDeps(r);
+  const out = { applied: 0, gross: 0, iof: 0, ir: 0, net: 0, days: 0, note: '', parts: [] };
+  if (r.mode === 'manual') {
+    out.applied = deps.reduce((s, x) => s + x.amt, 0);
+    out.gross = out.net = r.bal != null ? r.bal : out.applied;
+    out.note = r.balAt ? 'saldo informado em ' + fmtDate(r.balAt) : 'saldo informado';
+    out.days = Math.max(0, daysBetween(deps[0].d, end));
+  } else {
     const rows = cache && cache.cdi ? cache.cdi.rows : null;
-    if (!rows || !rows.length || cache.cdi.from > r.d) note = 'toque em “Atualizar” para calcular o CDI';
-    else { let f = 1; for (const [d, pc] of rows) if (d >= r.d && d < end) f *= 1 + (pc / 100) * (r.rate / 100); gross = r.amt * f; }
-    /* convenção: o CDI do dia D rende de D até o próximo dia útil → conta o dia da aplicação e não conta hoje */
+    for (const x of deps) {
+      let gross = x.amt;
+      if (x.d > end) { out.parts.push({ ...x, gross, net: gross, gain: 0 }); out.applied += x.amt; out.gross += gross; out.net += gross; continue; }
+      if (r.mode === 'pre') gross = x.amt * Math.pow(1 + r.rate / 100, weekdaysBetween(x.d, end) / 252);
+      else if (r.mode === 'cdi') {
+        if (!rows || !rows.length || cache.cdi.from > x.d) out.note = 'toque em “Atualizar” para calcular o CDI';
+        else { let f = 1; for (const [dd, pc] of rows) if (dd >= x.d && dd < end) f *= 1 + (pc / 100) * (r.rate / 100); gross = x.amt * f; }
+        /* convenção: o CDI do dia D rende de D até o próximo dia útil → conta o dia da aplicação e não conta hoje */
+      }
+      const gain = gross - x.amt, days = Math.max(0, daysBetween(x.d, end));
+      const taxed = !(r.exempt || gain <= 0);
+      const iof = taxed ? gain * iofRate(days) : 0;           // IOF e IR contam a partir da data de CADA aporte
+      const ir = taxed ? (gain - iof) * irRate(days) : 0;
+      const net = gross - iof - ir;
+      out.parts.push({ ...x, gross, net, gain: net - x.amt });
+      out.applied += x.amt; out.gross += gross; out.iof += iof; out.ir += ir; out.net += net; out.days = Math.max(out.days, days);
+    }
   }
-  const gain = gross - applied, days = Math.max(0, daysBetween(r.d, end));
-  const taxed = !(r.mode === 'manual' || r.exempt || gain <= 0);
-  const iof = taxed ? gain * iofRate(days) : 0;
-  const ir = taxed ? (gain - iof) * irRate(days) : 0;
-  const net = gross - iof - ir;
-  return { applied, gross, iof, ir, net, gain: net - applied, pct: applied > 0 ? (net / applied - 1) * 100 : 0, days, note };
+  out.gain = out.net - out.applied; out.pct = out.applied > 0 ? (out.net / out.applied - 1) * 100 : 0;
+  return out;
 }
 
 async function fetchCdi() { // CDI diário do Banco Central (série 12)
   const uses = state.rf.filter(r => r.mode === 'cdi'); if (!uses.length) return 0;
-  const from = uses.reduce((m, r) => r.d < m ? r.d : m, isoToday());
+  const from = uses.reduce((m, r) => { const e = rfDeps(r)[0].d; return e < m ? e : m; }, isoToday());
   const f = iso => iso.split('-').reverse().join('/');
   const res = await fetch(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados?formato=json&dataInicial=${f(from)}&dataFinal=${f(isoToday())}`, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
   if (!res.ok) throw new Error('Banco Central indisponível (' + res.status + ').');
@@ -95,7 +111,7 @@ function investedByMonth(n) {
   const idx = new Map(out.map(o => [o.key, o]));
   const add = (iso, v) => { const o = idx.get(iso.slice(0, 7)); if (o) o.v += v; };
   for (const x of state.txs) add(x.d, (x.s === 'V' ? -1 : 1) * x.qty * x.p);
-  for (const r of state.rf) add(r.d, r.amt);
+  for (const r of state.rf) for (const x of rfDeps(r)) add(x.d, x.amt);
   return out;
 }
 
@@ -118,7 +134,7 @@ function costAt(iso) { // custo investido (variável + renda fixa) até a data
     else { p.qty += x.qty; p.cost += x.qty * x.p; }
   }
   for (const p of by.values()) total += p.cost;
-  for (const r of state.rf) if (r.d <= iso) total += r.amt;
+  for (const r of state.rf) for (const x of rfDeps(r)) if (x.d <= iso) total += x.amt;
   return total;
 }
 function recordSnapshot() { // guarda o patrimônio real do mês corrente (o app só sabe o preço de hoje)

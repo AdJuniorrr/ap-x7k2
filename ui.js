@@ -192,9 +192,9 @@ function viewAtivos() {
           h('div', { class: 'meta' }, h('b', {}, r.name), h('span', {}, `${r.kind} · ${rfRateTxt(r)}`)), h('span', { class: 'chev' }, '›')),
         h('div', { class: 'pvalue' }, h('b', {}, money(i.net)), h('span', { class: i.gain >= 0 ? 'up' : 'down' }, `${i.gain >= 0 ? '↑' : '↓'} ${money(Math.abs(i.gain))} (${Math.abs(i.pct).toFixed(2).replace('.', ',')}%)`)),
         line('Valor aplicado', money(i.applied)), line('Valor bruto', money(i.gross)), i.iof > 0 ? line('IOF estimado', money(i.iof)) : null, line(r.exempt ? 'IR (isento)' : 'IR estimado', money(i.ir)),
-        line('Aplicação', fmtDate(r.d)), r.venc ? line('Vencimento', fmtDate(r.venc)) : null,
+        rfDeps(r).length > 1 ? line('Aportes', rfDeps(r).length + ' · desde ' + fmtDate(rfDeps(r)[0].d)) : line('Aplicação', fmtDate(rfDeps(r)[0].d)), r.venc ? line('Vencimento', fmtDate(r.venc)) : null,
         line('Peso', (T.value > 0 ? i.net / T.value * 100 : 0).toFixed(2).replace('.', ',') + '%'),
-        h('div', { class: 'btnrow' }, h('button', { class: 'mini', onclick: () => openRf(r) }, 'Editar'))));
+        h('div', { class: 'btnrow' }, h('button', { class: 'mini', onclick: () => openRfDep(r) }, '+ Aporte'), h('button', { class: 'mini', onclick: () => openRf(r) }, 'Editar'))));
     }
     if (!T.rfs.length) cards.push(h('div', { class: 'empty' }, 'Nenhuma renda fixa ainda.'));
   }
@@ -209,7 +209,7 @@ let histYear = new Date().getFullYear();
 function viewHist() {
   const entries = [];
   for (const x of state.txs) entries.push({ d: x.d, x, total: (x.s === 'V' ? -1 : 1) * x.qty * x.p });
-  for (const r of state.rf) entries.push({ d: r.d, r, total: r.amt });
+  for (const r of state.rf) for (const x of rfDeps(r)) entries.push({ d: x.d, r, total: x.amt });
   entries.sort((a, b) => b.d.localeCompare(a.d));
   const years = [...new Set([...entries.map(e => Number(e.d.slice(0, 4))), new Date().getFullYear()])].sort((a, b) => a - b);
   if (!years.includes(histYear)) histYear = years[years.length - 1];
@@ -227,7 +227,7 @@ function viewHist() {
     const rows = h('ul', { class: 'list' }, list.map(e => {
       if (e.x) { const x = e.x, q = qmap.get(x.t); const it = { t: x.t, n: (q && q.n) || x.n, l: (q && q.l) || x.l, k: x.k, c: classOf(x.t, x.c) };
         return h('li', {}, row(it, `${fmtDate(x.d)} · ${x.qty} × ${money(x.p)}${x.s === 'V' ? ' · venda' : ''}`, h('b', {}, (x.s === 'V' ? '− ' : '') + money(x.qty * x.p)), () => openPosition(x.t))); }
-      const r = e.r; return h('li', {}, row({ t: r.kind || 'RF', n: r.name, c: 'rf' }, `${fmtDate(r.d)} · aplicação em ${r.kind}`, h('b', {}, money(r.amt)), () => openRf(r)));
+      const r = e.r; return h('li', {}, row({ t: r.kind || 'RF', n: r.name, c: 'rf' }, `${fmtDate(e.d)} · aplicação em ${r.kind}`, h('b', {}, money(e.total)), () => openRf(r)));
     }));
     months.push(accordion('hist:' + key, `${MESES_NOME[m]}/${String(histYear).slice(2)}`, money(tot), rows, months.length === 0));
   }
@@ -318,10 +318,29 @@ function openTx({ q, side }) {
 function openRf(r) {
   const edit = !!r;
   const f = r || { name: '', kind: 'CDB', d: isoToday(), amt: 0, mode: 'cdi', rate: 100, bal: null, venc: '', exempt: false };
+  let deps = r ? rfDeps(r).map(x => ({ id: x.id && x.id !== 'x' ? x.id : uid(), d: x.d, amt: x.amt })) : [];
   const name = h('input', { class: 'field', placeholder: 'Ex.: CDB Banco X 2028', value: f.name, autocomplete: 'off' });
   const kind = h('select', { class: 'field' }, ['CDB', 'LCI', 'LCA', 'Tesouro', 'Outro'].map(k => h('option', { value: k, selected: k === f.kind }, k)));
-  const d = h('input', { class: 'field', type: 'date', value: f.d, max: isoToday() });
-  const amt = h('input', { class: 'field', inputmode: 'decimal', placeholder: '0,00', value: f.amt ? String(f.amt).replace('.', ',') : '', autocomplete: 'off' });
+  const d = h('input', { class: 'field', type: 'date', value: isoToday(), max: isoToday() });
+  const amt = h('input', { class: 'field', inputmode: 'decimal', placeholder: '0,00', value: '', autocomplete: 'off' });
+  const depBox = h('div', { class: 'depbox' });
+  const err = h('div', { class: 'err' });
+  const renderDeps = () => {
+    deps.sort((x, y) => x.d.localeCompare(y.d));
+    const parts = edit ? rfInfo({ ...f, deps }).parts : [];
+    depBox.replaceChildren(...deps.map((x, i) => {
+      const p = parts[i];
+      return h('div', { class: 'depi' }, h('div', { class: 'depm' }, h('b', {}, money(x.amt)), h('span', {}, fmtDate(x.d) + (p && f.mode !== 'manual' ? ' · rende ' + signed(p.gain) : ''))),
+        h('button', { class: 'x', 'aria-label': 'Remover aporte', onclick: () => { deps = deps.filter(y => y !== x); renderDeps(); } }, '✕'));
+    }));
+  };
+  const addDep = () => {
+    const a = parseBR(amt.value);
+    if (!amt.value.trim()) return true;
+    if (a <= 0) { err.textContent = 'Valor do aporte inválido.'; return false; }
+    if (!d.value || d.value > isoToday()) { err.textContent = 'Data do aporte inválida.'; return false; }
+    deps.push({ id: uid(), d: d.value, amt: a }); amt.value = ''; err.textContent = ''; renderDeps(); return true;
+  };
   const mode = h('select', { class: 'field' },
     h('option', { value: 'cdi', selected: f.mode === 'cdi' }, '% do CDI (cálculo automático)'),
     h('option', { value: 'pre', selected: f.mode === 'pre' }, 'Prefixado (% ao ano, automático)'),
@@ -332,14 +351,16 @@ function openRf(r) {
   const ex = h('input', { type: 'checkbox' }); ex.checked = !!f.exempt;
   const rateBox = h('div', {}, label('Taxa (% do CDI ou % ao ano)', rate));
   const balBox = h('div', {}, label('Saldo atual (R$) — atualize quando quiser', bal));
-  const err = h('div', { class: 'err' });
   const sync = () => { rateBox.classList.toggle('hidden', mode.value === 'manual'); balBox.classList.toggle('hidden', mode.value !== 'manual'); };
   mode.addEventListener('change', sync);
   kind.addEventListener('change', () => { if (kind.value === 'LCI' || kind.value === 'LCA') ex.checked = true; });
   const info = edit ? rfInfo(f) : null;
   const { close, body } = sheet(edit ? 'Renda fixa' : 'Nova renda fixa');
   body.append(
-    label('Nome', name), label('Tipo', kind), label('Data da aplicação', d), label('Valor aplicado (R$)', amt),
+    label('Nome', name), label('Tipo', kind),
+    h('div', { class: 'seclabel' }, 'Aportes (cada um rende a partir da sua data)'), depBox,
+    label('Data do aporte', d), label('Valor do aporte (R$)', amt),
+    h('button', { class: 'btn sec', onclick: addDep }, '+ Adicionar outro aporte'),
     label('Rendimento', mode), rateBox, balBox, label('Vencimento (opcional)', venc),
     h('label', { class: 'chk' }, ex, ' Isento de IR (LCI/LCA)'),
     info ? h('div', { class: 'sum' },
@@ -352,11 +373,13 @@ function openRf(r) {
     h('p', { class: 'note' }, 'Estimativa: CDI diário do Banco Central (conta o dia da aplicação, não conta hoje), IOF até 29 dias e IR pela tabela regressiva. O banco pode divergir alguns centavos.'),
     err,
     h('button', { class: 'btn', onclick: async () => {
-      const a = parseBR(amt.value), rt = parseBR(rate.value);
+      const rt = parseBR(rate.value);
       if (!name.value.trim()) return void (err.textContent = 'Dê um nome.');
-      if (a <= 0) return void (err.textContent = 'Informe o valor aplicado.');
+      if (!addDep()) return;
+      if (!deps.length) return void (err.textContent = 'Informe o valor aplicado.');
+      const a = deps.reduce((s, x) => s + x.amt, 0);
       if (mode.value !== 'manual' && rt <= 0) return void (err.textContent = 'Informe a taxa.');
-      const nr = { id: f.id || uid(), name: name.value.trim().slice(0, 60), kind: kind.value, d: d.value || isoToday(), amt: a, mode: mode.value, rate: mode.value === 'manual' ? 0 : rt,
+      const nr = { id: f.id || uid(), name: name.value.trim().slice(0, 60), kind: kind.value, deps: deps.map(x => ({ id: x.id, d: x.d, amt: x.amt })), d: deps[0].d, amt: a, mode: mode.value, rate: mode.value === 'manual' ? 0 : rt,
         bal: mode.value === 'manual' ? (parseBR(bal.value) || a) : null, balAt: mode.value === 'manual' ? isoToday() : null, venc: venc.value || '', exempt: ex.checked };
       state.rf = state.rf.filter(x => x.id !== nr.id); state.rf.push(nr);
       await saveState(); close(); renderApp();
@@ -364,7 +387,30 @@ function openRf(r) {
     } }, 'Salvar'),
     edit ? h('button', { class: 'btn danger', onclick: () => { if (confirm('Remover esta renda fixa?')) { state.rf = state.rf.filter(x => x.id !== f.id); saveState(); close(); renderApp(); } } }, 'Remover') : null,
     h('button', { class: 'btn sec', onclick: close }, 'Cancelar'));
-  sync();
+  sync(); renderDeps();
+}
+
+/* novo aporte numa renda fixa que já existe (ex.: caixinha) */
+function openRfDep(r) {
+  const d = h('input', { class: 'field', type: 'date', value: isoToday(), max: isoToday() });
+  const amt = h('input', { class: 'field', inputmode: 'decimal', placeholder: '0,00', autocomplete: 'off' });
+  const err = h('div', { class: 'err' });
+  const { close, body } = sheet('Novo aporte · ' + r.name);
+  body.append(label('Data do aporte', d), label('Valor (R$)', amt),
+    r.mode === 'manual' ? h('p', { class: 'note' }, 'O valor será somado ao saldo informado.') : h('p', { class: 'note' }, 'Esse aporte passa a render a partir da data escolhida; os anteriores continuam como estão.'),
+    err,
+    h('button', { class: 'btn', onclick: async () => {
+      const a = parseBR(amt.value);
+      if (a <= 0) return void (err.textContent = 'Informe o valor.');
+      if (!d.value || d.value > isoToday()) return void (err.textContent = 'Data inválida.');
+      const deps = rfDeps(r).map(x => ({ id: x.id && x.id !== 'x' ? x.id : uid(), d: x.d, amt: x.amt }));
+      deps.push({ id: uid(), d: d.value, amt: a }); deps.sort((x, y) => x.d.localeCompare(y.d));
+      r.deps = deps; r.d = deps[0].d; r.amt = deps.reduce((s, x) => s + x.amt, 0);
+      if (r.mode === 'manual') r.bal = (r.bal || 0) + a;
+      await saveState(); close(); renderApp();
+      if (r.mode === 'cdi') { try { await fetchCdi(); renderApp(); } catch { toast('Não consegui baixar o CDI agora; toque em “Atualizar cotações”.'); } }
+    } }, 'Salvar aporte'),
+    h('button', { class: 'btn sec', onclick: close }, 'Cancelar'));
 }
 
 /* ================= PROVENTOS ================= */
