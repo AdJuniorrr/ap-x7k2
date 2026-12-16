@@ -183,7 +183,14 @@ async function checkPin(pin) { // confere o PIN sem alterar a sessão
   const meta = getMeta();
   try { await aesDec(await pinKey(pin, fromB64(meta.pinSalt)), meta.wPin); return true; } catch { return false; }
 }
-async function enter() { await loadAll(); resetIdle(); renderApp(); }
+async function enter() {
+  await loadAll(); resetIdle(); renderApp();
+  // CDI do Banco Central é público (sem token): atualiza sozinho ao abrir o app se o último download tem mais de 6 horas
+  try {
+    const stale = !(cache && cache.cdi) || Date.now() - cache.cdi.at > 6 * 3600e3;
+    if (typeof fetchCdi === 'function' && state.rf.some(r => r.mode === 'cdi') && stale) { if (await fetchCdi()) renderApp(); }
+  } catch { /* sem internet: mantém o último cálculo */ }
+}
 
 function showLock(msg) {
   const meta = getMeta();
