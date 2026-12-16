@@ -122,7 +122,7 @@ let qmap = new Map(); // ticker -> cotação
 let cache = null;     // { div:{ticker:{at,list}}, cdi:{at,from,rows} }
 let busy = false;     // evita bloquear enquanto o Face ID está aberto
 
-const newState = () => ({ aporte: 0, items: [], token: '', quotesAt: null, txs: [], divs: [], rf: [], snaps: {} });
+const newState = () => ({ aporte: 0, items: [], token: '', quotesAt: null, txs: [], divs: [], rf: [], snaps: {}, autoDiv: { on: false, from: '', skip: [], lastAt: 0 } });
 function setQuotes(list) { quotes = list; qmap = new Map(list.map(q => [q.t, q])); }
 
 async function saveState() { if (dek && state) localStorage.setItem(DATA, await aesEnc(dek, enc.encode(JSON.stringify(state)))); }
@@ -135,6 +135,7 @@ async function loadAll() {
   try { const c = localStorage.getItem(CACHE); if (c) Object.assign(cache, JSON.parse(dec.decode(await aesDec(dek, c)))); } catch {}
   for (const k of ['items', 'txs', 'divs', 'rf']) if (!Array.isArray(state[k])) state[k] = [];
   if (!state.snaps || typeof state.snaps !== 'object') state.snaps = {};
+  state.autoDiv = Object.assign({ on: false, from: '', skip: [], lastAt: 0 }, state.autoDiv || {});
 }
 function wipe() {
   [META, DATA, QUOTES, CACHE].forEach(k => localStorage.removeItem(k));

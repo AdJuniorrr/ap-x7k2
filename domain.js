@@ -40,6 +40,8 @@ function positions() {
 
 /* ---------- renda fixa (estimativa) ---------- */
 const irRate = days => days <= 180 ? .225 : days <= 360 ? .20 : days <= 720 ? .175 : .15;
+const IOF_TAB = [96, 93, 90, 86, 83, 80, 76, 73, 70, 66, 63, 60, 56, 53, 50, 46, 43, 40, 36, 33, 30, 26, 23, 20, 16, 13, 10, 6, 3];
+const iofRate = days => days >= 1 && days <= 29 ? IOF_TAB[days - 1] / 100 : 0;
 function weekdaysBetween(a, b) { // dias úteis (sem feriados) em (a, b]
   let n = 0; const d = new Date(a + 'T12:00:00'), end = new Date(b + 'T12:00:00');
   while (d < end) { d.setDate(d.getDate() + 1); const w = d.getDay(); if (w !== 0 && w !== 6) n++; }
@@ -54,11 +56,15 @@ function rfInfo(r) {
   else if (r.mode === 'cdi') {
     const rows = cache && cache.cdi ? cache.cdi.rows : null;
     if (!rows || !rows.length || cache.cdi.from > r.d) note = 'toque em “Atualizar” para calcular o CDI';
-    else { let f = 1; for (const [d, pc] of rows) if (d > r.d && d <= end) f *= 1 + (pc / 100) * (r.rate / 100); gross = r.amt * f; }
+    else { let f = 1; for (const [d, pc] of rows) if (d >= r.d && d < end) f *= 1 + (pc / 100) * (r.rate / 100); gross = r.amt * f; }
+    /* convenção: o CDI do dia D rende de D até o próximo dia útil → conta o dia da aplicação e não conta hoje */
   }
   const gain = gross - applied, days = Math.max(0, daysBetween(r.d, end));
-  const ir = (r.mode === 'manual' || r.exempt || gain <= 0) ? 0 : gain * irRate(days);
-  return { applied, gross, ir, net: gross - ir, gain: gross - ir - applied, pct: applied > 0 ? ((gross - ir) / applied - 1) * 100 : 0, days, note };
+  const taxed = !(r.mode === 'manual' || r.exempt || gain <= 0);
+  const iof = taxed ? gain * iofRate(days) : 0;
+  const ir = taxed ? (gain - iof) * irRate(days) : 0;
+  const net = gross - iof - ir;
+  return { applied, gross, iof, ir, net, gain: net - applied, pct: applied > 0 ? (net / applied - 1) * 100 : 0, days, note };
 }
 
 async function fetchCdi() { // CDI diário do Banco Central (série 12)
@@ -134,6 +140,47 @@ function patrimonyByMonth(n) {
     out.push({ key, m: d.getMonth(), y: d.getFullYear(), v, est });
   }
   return out;
+}
+
+/* ---------- proventos automáticos (brapi) ----------
+   Para cada ativo seu: proventos por cota com data de pagamento já passada × cotas que você tinha na data-com.
+   JCP entra líquido (15% de IR). FII e dividendos de ações são isentos para pessoa física. */
+function normDivList(res, since) {
+  const cd = res && res.dividendsData && res.dividendsData.cashDividends || [], out = [];
+  for (const e of cd) {
+    const pay = e.paymentDate ? String(e.paymentDate).slice(0, 10) : null;
+    const com = e.lastDatePrior ? String(e.lastDatePrior).slice(0, 10) : (e.exDate ? String(e.exDate).slice(0, 10) : null);
+    const rate = Number(e.rate);
+    if (!isFinite(rate) || rate <= 0 || !pay || !com || pay < since) continue;
+    out.push({ pay, com, rate, label: String(e.label || 'PROVENTO').slice(0, 20).toUpperCase() });
+  }
+  return out;
+}
+async function syncDividends(status) {
+  const ad = state.autoDiv; if (!ad.on) return { added: 0, fail: 0, n: 0 };
+  const tickers = [...new Set(state.txs.map(x => x.t))], today = isoToday(), since = isoAddDays(ad.from || today, -1);
+  const have = new Set(state.divs.filter(x => x.auto).map(x => x.auto)), skip = new Set(ad.skip || []);
+  const manual = state.divs.filter(x => !x.auto);
+  const manualAll = new Set(manual.filter(x => !x.t).map(x => x.d.slice(0, 7)));           // total do mês lançado à mão
+  const manualTk = new Set(manual.filter(x => x.t).map(x => x.t + '|' + x.d.slice(0, 7))); // ativo+mês lançado à mão
+  let added = 0, fail = 0;
+  for (let i = 0; i < tickers.length; i++) {
+    const t = tickers[i];
+    if (status) status.textContent = `Proventos… ${i + 1}/${tickers.length}`;
+    let list;
+    try { const r = await brapiGet(`/api/quote/${encodeURIComponent(t)}?dividends=true`); list = normDivList(r.results && r.results[0], since); }
+    catch (e) { if (/Token/.test(e.message)) throw e; fail++; continue; }
+    for (const e of list) {
+      if (e.pay > today) continue;
+      const qty = qtyAt(t, e.com); if (qty <= 0) continue;
+      const key = `${t}|${e.pay}|${e.label}`, ym = e.pay.slice(0, 7);
+      if (have.has(key) || skip.has(key) || manualAll.has(ym) || manualTk.has(t + '|' + ym)) continue;
+      const v = Math.round(e.rate * qty * (e.label === 'JCP' ? 0.85 : 1) * 100) / 100; if (v <= 0) continue;
+      state.divs.push({ id: uid(), d: e.pay, t, v, auto: key }); have.add(key); added++;
+    }
+  }
+  ad.lastAt = Date.now(); await saveState();
+  return { added, fail, n: tickers.length };
 }
 
 /* ---------- importar das Notas (texto colado) ---------- */

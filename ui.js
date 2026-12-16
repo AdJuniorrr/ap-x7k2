@@ -86,7 +86,9 @@ async function doRefresh(btn, status) {
   try {
     const n = await refreshQuotes(status); let extra = '';
     if (state.rf.some(r => r.mode === 'cdi')) { status.textContent = 'Baixando CDI…'; try { await fetchCdi(); } catch { extra = ' (CDI falhou)'; } }
-    toast(`${n} ativos atualizados${extra}`);
+    let dv = '';
+    if (state.autoDiv.on) { try { const r = await syncDividends(status); if (r.added) dv = ` · ${r.added} provento(s) novo(s)`; } catch { dv = ' (proventos falharam)'; } }
+    toast(`${n} ativos atualizados${extra}${dv}`);
   } catch (e) { toast(e instanceof TypeError ? 'Sem conexão com a brapi.' : e.message); }
   finally { renderApp(); }
 }
@@ -189,7 +191,7 @@ function viewAtivos() {
         h('button', { class: 'phead', onclick: () => openRf(r) }, icon({ t: r.kind || 'RF', c: 'rf' }),
           h('div', { class: 'meta' }, h('b', {}, r.name), h('span', {}, `${r.kind} · ${rfRateTxt(r)}`)), h('span', { class: 'chev' }, '›')),
         h('div', { class: 'pvalue' }, h('b', {}, money(i.net)), h('span', { class: i.gain >= 0 ? 'up' : 'down' }, `${i.gain >= 0 ? '↑' : '↓'} ${money(Math.abs(i.gain))} (${Math.abs(i.pct).toFixed(2).replace('.', ',')}%)`)),
-        line('Valor aplicado', money(i.applied)), line('Valor bruto', money(i.gross)), line('IR estimado', money(i.ir)),
+        line('Valor aplicado', money(i.applied)), line('Valor bruto', money(i.gross)), i.iof > 0 ? line('IOF estimado', money(i.iof)) : null, line(r.exempt ? 'IR (isento)' : 'IR estimado', money(i.ir)),
         line('Aplicação', fmtDate(r.d)), r.venc ? line('Vencimento', fmtDate(r.venc)) : null,
         line('Peso', (T.value > 0 ? i.net / T.value * 100 : 0).toFixed(2).replace('.', ',') + '%'),
         h('div', { class: 'btnrow' }, h('button', { class: 'mini', onclick: () => openRf(r) }, 'Editar'))));
@@ -342,11 +344,12 @@ function openRf(r) {
     h('label', { class: 'chk' }, ex, ' Isento de IR (LCI/LCA)'),
     info ? h('div', { class: 'sum' },
       h('div', {}, 'Valor bruto', h('span', {}, money(info.gross))),
-      h('div', {}, 'IR estimado', h('span', {}, money(info.ir))),
+      info.iof > 0 ? h('div', {}, 'IOF estimado', h('span', {}, money(info.iof))) : null,
+      h('div', {}, f.exempt ? 'IR (isento)' : 'IR estimado', h('span', {}, money(info.ir))),
       h('div', {}, 'Líquido estimado', h('span', {}, money(info.net))),
       h('div', {}, 'Rendimento', h('span', { class: info.gain >= 0 ? 'up' : 'down' }, `${signed(info.gain)} (${pctTxt(info.pct)})`))) : null,
     info && info.note ? h('p', { class: 'note' }, info.note) : null,
-    h('p', { class: 'note' }, 'Estimativa: CDI do Banco Central, IR pela tabela regressiva, dias úteis sem feriados. O banco pode divergir alguns centavos.'),
+    h('p', { class: 'note' }, 'Estimativa: CDI diário do Banco Central (conta o dia da aplicação, não conta hoje), IOF até 29 dias e IR pela tabela regressiva. O banco pode divergir alguns centavos.'),
     err,
     h('button', { class: 'btn', onclick: async () => {
       const a = parseBR(amt.value), rt = parseBR(rate.value);
@@ -382,14 +385,46 @@ function viewProv() {
     const key = `${provYear}-${pad2(m + 1)}`, list = state.divs.filter(d => d.d.startsWith(key)).sort((a, b) => b.d.localeCompare(a.d));
     if (!list.length) continue;
     const rows = h('ul', { class: 'list' }, list.map(d => h('li', { class: 'hist' },
-      h('span', {}, `${fmtDate(d.d)} · ${d.t || 'Total do mês'}`),
+      h('span', {}, `${fmtDate(d.d)} · ${d.t || 'Total do mês'}${d.auto ? ' · auto' : ''}`),
       h('span', { class: 'hv' }, money(d.v)),
-      h('button', { class: 'x', 'aria-label': 'Apagar', onclick: () => { if (confirm('Apagar este provento?')) { state.divs = state.divs.filter(y => y.id !== d.id); saveState(); renderApp(); } } }, '✕'))));
+      h('button', { class: 'x', 'aria-label': 'Apagar', onclick: () => { if (confirm('Apagar este provento?')) { if (d.auto) state.autoDiv.skip.push(d.auto); state.divs = state.divs.filter(y => y.id !== d.id); saveState(); renderApp(); } } }, '✕'))));
     months.push(accordion('prov:' + key, `${MESES_NOME[m]}/${String(provYear).slice(2)}`, money(vals[m]), rows, months.length === 0));
   }
+  const ad = state.autoDiv, autoStatus = h('span', {}, ad.on
+    ? `Automático desde ${fmtDate(ad.from)}${ad.lastAt ? ' · sincronizado ' + new Date(ad.lastAt).toLocaleDateString('pt-BR') : ''}`
+    : 'Proventos automáticos desligados');
+  const autoBtn = h('button', { class: 'pill', onclick: async () => {
+    if (!ad.on) return openAutoDiv();
+    autoBtn.disabled = true;
+    try { const r = await syncDividends(autoStatus); toast(r.added ? `${r.added} provento(s) novo(s)` : 'Nenhum provento novo' + (r.fail ? ` · ${r.fail} ativo(s) sem dados` : '')); }
+    catch (e) { toast(e instanceof TypeError ? 'Sem conexão com a brapi.' : e.message); }
+    finally { renderApp(); }
+  } }, ad.on ? 'Sincronizar agora' : 'Ativar automático');
   return h('div', {}, hero, chart,
+    h('div', { class: 'quotebar' }, autoStatus, autoBtn),
+    ad.on ? h('button', { class: 'linkbtn', onclick: openAutoDiv }, 'Configurar proventos automáticos') : null,
     h('button', { class: 'btn', onclick: () => openDiv() }, '+ Lançar provento recebido'),
     months.length ? months : h('div', { class: 'empty' }, 'Nenhum provento lançado neste ano.'));
+}
+
+function openAutoDiv() {
+  const ad = state.autoDiv, first = state.txs.map(x => x.d).sort()[0] || isoToday();
+  const from = h('input', { class: 'field', type: 'date', value: ad.from || first, max: isoToday() });
+  const { close, body } = sheet('Proventos automáticos');
+  const status = h('div', { class: 'note' });
+  body.append(
+    h('p', { class: 'note' }, 'O app consulta a brapi e lança sozinho os proventos já pagos dos seus ativos: valor por cota × as cotas que você tinha na data-com. JCP entra líquido (15% de IR); FIIs e dividendos de ações são isentos.'),
+    h('p', { class: 'note' }, 'Meses em que você lançou o total à mão, e ativo+mês que você já lançou, ficam de fora para não duplicar. Depois de ligado, ele sincroniza junto com “Atualizar cotações”.'),
+    label('Buscar proventos pagos a partir de', from), status,
+    h('button', { class: 'btn', onclick: async (ev) => {
+      if (!state.token) { toast('Cole seu token da brapi em ⚙️.'); close(); return openSettings(); }
+      ev.target.disabled = true; ad.on = true; ad.from = from.value || first;
+      try { const r = await syncDividends(status); close(); renderApp(); toast(r.added ? `${r.added} provento(s) lançado(s)` : 'Ligado. Nenhum provento encontrado' + (r.fail ? ` (${r.fail} ativo(s) sem dados no seu plano)` : '')); }
+      catch (e) { ad.on = false; status.textContent = e instanceof TypeError ? 'Sem conexão com a brapi.' : e.message; ev.target.disabled = false; }
+    } }, ad.on ? 'Salvar e sincronizar' : 'Ligar e buscar'),
+    ad.on ? h('button', { class: 'btn danger', onclick: () => { ad.on = false; saveState(); close(); renderApp(); toast('Automático desligado (lançamentos mantidos)'); } }, 'Desligar') : null,
+    ad.on ? h('button', { class: 'btn sec', onclick: () => { if (confirm('Apagar todos os proventos lançados automaticamente?')) { state.divs = state.divs.filter(x => !x.auto); ad.skip = []; saveState(); close(); renderApp(); } } }, 'Apagar os automáticos') : null,
+    h('button', { class: 'btn sec', onclick: close }, 'Cancelar'));
 }
 
 function openDiv(t) {
