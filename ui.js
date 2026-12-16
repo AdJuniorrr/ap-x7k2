@@ -155,6 +155,7 @@ function viewAtivos() {
   const cost = seg === 'rv' ? T.ps.reduce((s, p) => s + p.cost, 0) : T.rfs.reduce((s, x) => s + x.i.applied, 0);
   const value = seg === 'rv' ? T.ps.reduce((s, p) => s + p.value, 0) : T.rfs.reduce((s, x) => s + x.i.net, 0);
   const res = value - cost;
+  const monthGain = seg === 'rf' ? T.rfs.reduce((s, x) => { const mm = rfMonthly(x.r); return s + (mm.length ? mm[mm.length - 1].gain : 0); }, 0) : 0;
   const when = state.quotesAt ? new Date(state.quotesAt).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'sem cotações';
   const line = (k, v) => h('div', { class: 'pl' }, h('span', {}, k), h('b', {}, v));
 
@@ -165,7 +166,8 @@ function viewAtivos() {
   const head = h('div', { class: 'card hero' },
     h('div', { class: 'headline' }, h('label', {}, 'Total investido'), h('small', {}, 'Atualizado ' + when)),
     h('div', { class: 'big' }, money(cost)),
-    h('div', { class: 'sub' }, h('span', { class: res >= 0 ? 'up' : 'down' }, `${res >= 0 ? '↑' : '↓'} ${money(Math.abs(res))}`), ' de rendimento'));
+    h('div', { class: 'sub' }, h('span', { class: res >= 0 ? 'up' : 'down' }, `${res >= 0 ? '↑' : '↓'} ${money(Math.abs(res))}`), ' de rendimento'),
+    seg === 'rf' && T.rfs.some(x => x.r.mode !== 'manual') ? h('div', { class: 'sub' }, h('span', { class: monthGain >= 0 ? 'up' : 'down' }, signed(monthGain)), ` em ${MESES_NOME[new Date().getMonth()].toLowerCase()}`) : null);
 
   const cards = [];
   if (seg === 'rv') {
@@ -191,6 +193,7 @@ function viewAtivos() {
         h('button', { class: 'phead', onclick: () => openRf(r) }, icon({ t: r.kind || 'RF', c: 'rf' }),
           h('div', { class: 'meta' }, h('b', {}, r.name), h('span', {}, `${r.kind} · ${rfRateTxt(r)}`)), h('span', { class: 'chev' }, '›')),
         h('div', { class: 'pvalue' }, h('b', {}, money(i.net)), h('span', { class: i.gain >= 0 ? 'up' : 'down' }, `${i.gain >= 0 ? '↑' : '↓'} ${money(Math.abs(i.gain))} (${Math.abs(i.pct).toFixed(2).replace('.', ',')}%)`)),
+        (() => { const mm = rfMonthly(r); if (!mm.length) return null; const g = mm[mm.length - 1].gain; return h('div', { class: 'pl' }, h('span', {}, 'Rendeu em ' + MESES_NOME[new Date().getMonth()].toLowerCase()), h('b', { class: g >= 0 ? 'up' : 'down' }, signed(g))); })(),
         line('Valor aplicado', money(i.applied)), line('Valor bruto', money(i.gross)), i.iof > 0 ? line('IOF estimado', money(i.iof)) : null, line(r.exempt ? 'IR (isento)' : 'IR estimado', money(i.ir)),
         rfDeps(r).length > 1 ? line('Aportes', rfDeps(r).length + ' · desde ' + fmtDate(rfDeps(r)[0].d)) : line('Aplicação', fmtDate(rfDeps(r)[0].d)), r.venc ? line('Vencimento', fmtDate(r.venc)) : null,
         line('Peso', (T.value > 0 ? i.net / T.value * 100 : 0).toFixed(2).replace('.', ',') + '%'),
@@ -363,6 +366,8 @@ function openRf(r) {
     h('button', { class: 'btn sec', onclick: addDep }, '+ Adicionar outro aporte'),
     label('Rendimento', mode), rateBox, balBox, label('Vencimento (opcional)', venc),
     h('label', { class: 'chk' }, ex, ' Isento de IR (LCI/LCA)'),
+    edit && f.mode !== 'manual' ? h('div', {}, h('div', { class: 'seclabel' }, 'Rendimento por mês (líquido)'),
+      rfMonthly({ ...f, deps }).reverse().map(x => h('div', { class: 'depi' }, h('div', { class: 'depm' }, h('b', {}, `${MESES_NOME[x.m]}/${String(x.y).slice(2)}`), x.cur ? h('span', {}, 'até hoje') : null), h('b', { class: x.gain >= 0 ? 'up' : 'down' }, signed(x.gain))))) : null,
     info ? h('div', { class: 'sum' },
       h('div', {}, 'Valor bruto', h('span', {}, money(info.gross))),
       info.iof > 0 ? h('div', {}, 'IOF estimado', h('span', {}, money(info.iof))) : null,

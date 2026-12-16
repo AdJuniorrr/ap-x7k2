@@ -49,10 +49,11 @@ function weekdaysBetween(a, b) { // dias úteis (sem feriados) em (a, b]
 }
 /* uma caixinha/título pode ter vários aportes em datas diferentes (r.deps); itens antigos têm só r.d/r.amt */
 const rfDeps = r => (r.deps && r.deps.length ? r.deps : [{ id: 'x', d: r.d, amt: r.amt }]).slice().sort((x, y) => x.d.localeCompare(y.d));
-function rfInfo(r) {
-  const today = isoToday();
-  const end = r.venc && r.venc < today ? r.venc : today;
-  const deps = rfDeps(r);
+function rfInfo(r, asOf) { // asOf: saldo em uma data passada (só aportes até essa data)
+  const lim = asOf || isoToday();
+  const end = r.venc && r.venc < lim ? r.venc : lim;
+  const deps = rfDeps(r).filter(x => x.d <= lim);
+  if (!deps.length) return { applied: 0, gross: 0, iof: 0, ir: 0, net: 0, days: 0, note: '', parts: [], gain: 0, pct: 0 };
   const out = { applied: 0, gross: 0, iof: 0, ir: 0, net: 0, days: 0, note: '', parts: [] };
   if (r.mode === 'manual') {
     out.applied = deps.reduce((s, x) => s + x.amt, 0);
@@ -80,6 +81,24 @@ function rfInfo(r) {
     }
   }
   out.gain = out.net - out.applied; out.pct = out.applied > 0 ? (out.net / out.applied - 1) * 100 : 0;
+  return out;
+}
+
+/* rendimento mês a mês (líquido): saldo no começo do mês seguinte − saldo no começo do mês − aportes do mês */
+function rfMonthly(r) {
+  if (r.mode === 'manual') return [];
+  const today = isoToday(), first = rfDeps(r)[0].d;
+  let y = Number(first.slice(0, 4)), m = Number(first.slice(5, 7)) - 1;
+  const out = []; let prevAt = null, prevV = 0;
+  for (;;) {
+    const ny = m === 11 ? y + 1 : y, nm = (m + 1) % 12, nextFirst = `${ny}-${pad2(nm + 1)}-01`;
+    const cur = nextFirst > today, at = cur ? today : nextFirst;
+    const v = rfInfo(r, at).net;
+    const dep = rfDeps(r).filter(x => (prevAt === null || x.d > prevAt) && x.d <= at).reduce((s, x) => s + x.amt, 0);
+    out.push({ y, m, gain: v - prevV - dep, cur });
+    if (cur) break;
+    prevAt = at; prevV = v; y = ny; m = nm;
+  }
   return out;
 }
 
