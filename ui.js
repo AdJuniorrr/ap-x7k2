@@ -480,17 +480,27 @@ function openAutoDiv() {
 
 function openDiv(t) {
   const held = positions().map(p => p.t);
-  const sel = h('select', { class: 'field' }, held.map(x => h('option', { value: x, selected: x === t }, x)), h('option', { value: '' }, 'Total do mês (sem ativo)'));
+  // ativos que já tiveram compra ou provento lançado, mas não estão mais na carteira
+  const gone = [...new Set([...state.txs.map(x => x.t), ...state.divs.map(x => x.t)].filter(x => x && !held.includes(x)))].sort();
+  const sel = h('select', { class: 'field' }, held.map(x => h('option', { value: x, selected: x === t }, x)),
+    gone.map(x => h('option', { value: x, selected: x === t }, x + ' (fora da carteira)')),
+    h('option', { value: '__other' }, 'Outro código…'),
+    h('option', { value: '' }, 'Total do mês (sem ativo)'));
   if (!t && held.length === 0) sel.value = '';
+  const other = h('input', { class: 'field', placeholder: 'Ex.: HGLG11', autocomplete: 'off', autocapitalize: 'characters', maxlength: '8' });
+  const otherBox = h('div', { class: 'hidden' }, label('Código do ativo', other));
+  sel.addEventListener('change', () => { otherBox.classList.toggle('hidden', sel.value !== '__other'); if (sel.value === '__other') setTimeout(() => other.focus(), 50); });
   const v = h('input', { class: 'field', inputmode: 'decimal', placeholder: '0,00', autocomplete: 'off' });
   const d = h('input', { class: 'field', type: 'date', value: isoToday() });
   const err = h('div', { class: 'err' });
   const { close, body } = sheet('Provento recebido');
-  body.append(label('Ativo', sel), label('Valor recebido (R$)', v), label('Data', d), err,
+  body.append(label('Ativo', sel), otherBox, label('Valor recebido (R$)', v), label('Data', d), err,
     h('button', { class: 'btn', onclick: () => {
       const val = parseBR(v.value); if (val <= 0) return void (err.textContent = 'Informe o valor.');
       if (!d.value) return void (err.textContent = 'Informe a data.');
-      state.divs.push({ id: uid(), d: d.value, t: sel.value, v: val });
+      let tk = sel.value;
+      if (tk === '__other') { tk = other.value.trim().toUpperCase(); if (!/^[A-Z0-9]{4,8}$/.test(tk)) return void (err.textContent = 'Digite o código do ativo (ex.: HGLG11).'); }
+      state.divs.push({ id: uid(), d: d.value, t: tk, v: val });
       saveState(); close(); provYear = Number(d.value.slice(0, 4));
       const mkey = d.value.slice(0, 7), mTotal = state.divs.filter(x => x.d.startsWith(mkey)).reduce((s, x) => s + x.v, 0);
       renderApp(); toast(`${MESES_NOME[Number(d.value.slice(5, 7)) - 1]}: ${money(mTotal)} em proventos`);
