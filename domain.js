@@ -218,6 +218,46 @@ async function syncDividends(status) {
   return { added, fail, n: tickers.length };
 }
 
+/* ---------- calendário de proventos (ativos que você tem hoje) ---------- */
+async function fetchDivCal(status) {
+  const held = positions().filter(p => p.c !== 'rf'), by = {}, since = isoAddDays(isoToday(), -430);
+  let fail = 0;
+  for (let i = 0; i < held.length; i++) {
+    const t = held[i].t;
+    if (status) status.textContent = `Calendário de proventos… ${i + 1}/${held.length}`;
+    try { const r = await brapiGet(`/api/quote/${encodeURIComponent(t)}?dividends=true`); by[t] = normDivList(r.results && r.results[0], since); }
+    catch (e) { if (/Token/.test(e.message)) throw e; fail++; }
+  }
+  cache.divcal = { at: Date.now(), by }; await saveCache();
+  return { n: held.length, fail };
+}
+// 12 meses a partir do atual: o que já foi anunciado (confirmado) + repetição do que o ativo pagou nesse mês nos últimos 12 meses (previsto)
+function divCalendar() {
+  const dc = cache && cache.divcal; if (!dc) return null;
+  const today = isoToday(), now = new Date(), months = [];
+  for (let i = 0; i < 12; i++) { const m = new Date(now.getFullYear(), now.getMonth() + i, 1); months.push({ key: `${m.getFullYear()}-${pad2(m.getMonth() + 1)}`, y: m.getFullYear(), m: m.getMonth(), items: [], total: 0 }); }
+  const idx = new Map(months.map(o => [o.key, o])), net = e => e.rate * (e.label === 'JCP' ? 0.85 : 1);
+  for (const p of positions()) {
+    const list = dc.by[p.t]; if (!list) continue;
+    const have = new Set();
+    for (const e of list) {                       // anunciados ou já pagos neste mês
+      const o = idx.get(e.pay.slice(0, 7)); if (!o) continue;
+      const q = e.com <= today ? qtyAt(p.t, e.com) : p.qty; if (q <= 0) continue;
+      const v = Math.round(net(e) * q * 100) / 100;
+      o.items.push({ t: p.t, pay: e.pay, v, kind: e.pay < today ? 'pago' : 'confirmado', p }); have.add(o.key);
+    }
+    for (const o of months) {                     // previsão pelo histórico do mesmo mês
+      if (have.has(o.key)) continue;
+      const past = list.filter(e => e.pay < today && Number(e.pay.slice(5, 7)) - 1 === o.m && e.pay >= isoAddDays(today, -400));
+      if (!past.length) continue;
+      const v = Math.round(past.reduce((s, e) => s + net(e), 0) * p.qty * 100) / 100; if (v <= 0) continue;
+      o.items.push({ t: p.t, pay: null, v, kind: 'previsto', p });
+    }
+  }
+  for (const o of months) { o.items.sort((a, b) => (a.pay || '9').localeCompare(b.pay || '9') || b.v - a.v); o.total = o.items.reduce((s, x) => s + x.v, 0); }
+  return months;
+}
+
 /* ---------- importar das Notas (texto colado) ---------- */
 const MES_IDX = { janeiro: 1, fevereiro: 2, marco: 3, março: 3, abril: 4, maio: 5, junho: 6, julho: 7, agosto: 8, setembro: 9, outubro: 10, novembro: 11, dezembro: 12 };
 function parseNotes(text) {

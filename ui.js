@@ -88,6 +88,7 @@ async function doRefresh(btn, status) {
     if (state.rf.some(r => r.mode === 'cdi')) { status.textContent = 'Baixando CDI…'; try { await fetchCdi(); } catch { extra = ' (CDI falhou)'; } }
     let dv = '';
     if (state.autoDiv.on) { try { const r = await syncDividends(status); if (r.added) dv = ` · ${r.added} provento(s) novo(s)`; } catch { dv = ' (proventos falharam)'; } }
+    if (cache.divcal) { try { status.textContent = 'Calendário de proventos…'; await fetchDivCal(status); } catch { dv += ' (calendário falhou)'; } }
     toast(`${n} ativos atualizados${extra}${dv}`);
   } catch (e) { toast(e instanceof TypeError ? 'Sem conexão com a brapi.' : e.message); }
   finally { renderApp(); }
@@ -143,8 +144,43 @@ function viewCart() {
     barChart(evo.map(o => o.v), evo.map(o => ({ s: MESES_NOME[o.m].slice(0, 3).toLowerCase(), full: `${MESES_NOME[o.m]}/${String(o.y).slice(2)}${o.est ? ' (valor investido)' : ''}` })), 11),
     anyEst ? h('p', { class: 'note' }, 'Meses antigos mostram o valor investido (o app não tem o preço daquela época). Daqui para frente ele guarda o patrimônio real de cada mês.') : null) : null;
 
-  return h('div', {}, hero, alloc, chart, quoteBar(),
+  return h('div', {}, hero, alloc, chart, divCalCard(), quoteBar(),
     empty ? h('div', { class: 'empty' }, 'Carteira vazia. Na aba Ativos toque em “+ Compra”, registre um aporte na Calculadora, ou importe suas Notas em ⚙️.') : null);
+}
+function divCalCard() {
+  if (!positions().some(p => p.c !== 'rf')) return null;
+  const months = divCalendar();
+  const card = h('div', { class: 'card' }, h('label', {}, 'Calendário de proventos'));
+  if (!months) {
+    const msg = h('p', { class: 'note' }, 'Veja em que meses cada ativo seu costuma pagar e quanto deve cair. Usa o histórico da brapi (precisa do token).');
+    const btn = h('button', { class: 'btn', onclick: async () => {
+      if (!state.token) { toast('Cole seu token da brapi em ⚙️.'); return openSettings(); }
+      btn.disabled = true; msg.textContent = 'Buscando…';
+      try { const r = await fetchDivCal(msg); if (r.fail === r.n && r.n) toast('A brapi não devolveu proventos agora. Tente depois.'); } catch (e) { toast(e instanceof TypeError ? 'Sem conexão com a brapi.' : e.message); }
+      renderApp();
+    } }, 'Carregar calendário');
+    card.append(msg, btn); return card;
+  }
+  const withItems = months.filter(o => o.items.length);
+  const first = withItems[0];
+  if (!withItems.length) card.append(h('p', { class: 'note' }, 'Nenhum provento encontrado para os seus ativos nos últimos 12 meses.'));
+  for (const o of withItems) {
+    const est = o.items.some(x => x.kind === 'previsto');
+    const rows = h('ul', { class: 'list' }, o.items.map(x => {
+      const when = x.kind === 'previsto' ? 'previsto' : `${x.kind} ${fmtDate(x.pay).slice(0, 5)}`;
+      return h('li', {}, row(x.p, `${x.t} · ${when}`, h('b', {}, (x.kind === 'previsto' ? '~' : '') + money(x.v)), () => openPosition(x.t)));
+    }));
+    card.append(accordion('cal:' + o.key, `${MESES_NOME[o.m]}/${String(o.y).slice(2)}`, (est ? '~' : '') + money(o.total), rows, o === first));
+  }
+  card.append(h('p', { class: 'note' }, 'Confirmado = já anunciado. Previsto (~) = repete o que o ativo pagou nesse mês no último ano, com as cotas que você tem hoje; pode mudar. JCP já com 15% de IR descontado.'));
+  const upd = h('button', { class: 'mini', onclick: async () => {
+    if (!state.token) { toast('Cole seu token da brapi em ⚙️.'); return openSettings(); }
+    upd.disabled = true; upd.textContent = 'Atualizando…';
+    try { await fetchDivCal(upd); } catch (e) { toast(e instanceof TypeError ? 'Sem conexão com a brapi.' : e.message); }
+    renderApp();
+  } }, 'Atualizar calendário');
+  card.append(h('div', { class: 'btnrow' }, upd));
+  return card;
 }
 const rfRateTxt = r => r.mode === 'cdi' ? `${String(r.rate).replace('.', ',')}% do CDI` : r.mode === 'pre' ? `${String(r.rate).replace('.', ',')}% a.a.` : 'saldo manual';
 
