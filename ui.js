@@ -129,6 +129,9 @@ function viewCart() {
     h('label', {}, 'Patrimônio'),
     h('div', { class: 'big' }, money(T.value)),
     h('div', { class: 'sub' }, `Investido ${money(T.invested)} · `, h('span', { class: T.result >= 0 ? 'up' : 'down' }, `${signed(T.result)} (${pctTxt(T.pct)})`)),
+    h('div', { class: 'brk' },
+      h('div', {}, h('span', {}, 'Renda variável'), h('b', {}, money(T.byClass.acao + T.byClass.fii + T.byClass.etf))),
+      h('div', {}, h('span', {}, 'Renda fixa'), h('b', {}, money(T.byClass.rf)))),
     h('div', { class: 'stats' },
       h('div', { class: 'stat' }, h('small', {}, 'Proventos (mensal)'), h('b', {}, money(monthDivs))),
       h('div', { class: 'stat' }, h('small', {}, 'Proventos (total)'), h('b', {}, money(divsTotal())))));

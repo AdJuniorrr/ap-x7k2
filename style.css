@@ -162,3 +162,7 @@ textarea.ta{height:170px;padding:12px 14px;font-size:15px;line-height:1.35;resiz
 .depm{display:flex;flex-direction:column;gap:2px;text-align:left}
 .depm b{font-size:16px}
 .depm span{font-size:13px;color:var(--mut,#6b7280)}
+
+.brk{margin:10px 0 2px;border-top:1px solid rgba(0,0,0,.07);padding-top:8px}
+.brk div{display:flex;justify-content:space-between;font-size:15px;padding:3px 0}
+.brk span{color:var(--mut)}
