@@ -68,7 +68,17 @@ function rfInfo(r, asOf) { // asOf: saldo em uma data passada (só aportes até 
       if (r.mode === 'pre') gross = x.amt * Math.pow(1 + r.rate / 100, weekdaysBetween(x.d, end) / 252);
       else if (r.mode === 'cdi') {
         if (!rows || !rows.length || cache.cdi.from > x.d) out.note = 'toque em “Atualizar” para calcular o CDI';
-        else { let f = 1; for (const [dd, pc] of rows) if (dd >= x.d && dd < end) f *= 1 + (pc / 100) * (r.rate / 100); gross = x.amt * f; }
+        else {
+          let f = 1, last = x.d, lastPc = rows[rows.length - 1][1], est = 0;
+          for (const [dd, pc] of rows) if (dd >= x.d && dd < end) { f *= 1 + (pc / 100) * (r.rate / 100); last = dd; lastPc = pc; }
+          /* o BC publica o CDI com 1 dia de atraso: dias úteis ainda sem taxa usam a última conhecida (estimativa) */
+          const lastRow = rows[rows.length - 1][0];
+          for (let d = isoAddDays(lastRow, 1) > x.d ? isoAddDays(lastRow, 1) : x.d; d < end; d = isoAddDays(d, 1)) {
+            const wd = new Date(d + 'T12:00:00').getDay();
+            if (wd !== 0 && wd !== 6) { f *= 1 + (lastPc / 100) * (r.rate / 100); est++; }
+          }
+          gross = x.amt * f; if (est) out.note = 'inclui ' + est + (est > 1 ? ' dias úteis estimados' : ' dia útil estimado') + ' (CDI ainda não publicado)';
+        }
         /* convenção: o CDI do dia D rende de D até o próximo dia útil → conta o dia da aplicação e não conta hoje */
       }
       const gain = gross - x.amt, days = Math.max(0, daysBetween(x.d, end));
